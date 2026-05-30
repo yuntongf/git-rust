@@ -1,5 +1,6 @@
 mod actions;
 mod cli;
+mod object;
 
 use anyhow::Result;
 use clap::Parser;
@@ -11,5 +12,6 @@ fn main() -> Result<()> {
         Action::Init {} => actions::init(),
         Action::HashObject { out } => actions::hash_object(&out),
         Action::CatFile { sha } => actions::cat_file(&sha),
+        Action::LsTree { name_only, sha } => actions::ls_tree(&sha, name_only),
     }
 }

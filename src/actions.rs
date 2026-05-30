@@ -1,13 +1,9 @@
+use crate::object::*;
 use anyhow::{Result, anyhow};
-use flate2::Compression;
-use flate2::read::ZlibDecoder;
-use flate2::write::ZlibEncoder;
-use sha1::{Digest, Sha1};
 use std::fs;
 use std::io::prelude::*;
 use std::path::Path;
-
-const OBJECT_BASE_DIR: &str = ".git/objects";
+use std::ptr::null;
 
 pub fn init() -> Result<()> {
     fs::create_dir(".git").unwrap();
@@ -16,25 +12,6 @@ pub fn init() -> Result<()> {
     fs::write(".git/HEAD", "ref: refs/heads/main\n").unwrap();
     println!("Initialized git directory");
     Ok(())
-}
-
-fn sha_encode(data: &[u8]) -> [u8; 20] {
-    let mut hasher = Sha1::new();
-    hasher.update(&data);
-    hasher.finalize().into()
-}
-
-fn zlib_decompress(data: &[u8]) -> Result<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(data);
-    let mut decompressed: Vec<u8> = Vec::new();
-    decoder.read_to_end(&mut decompressed)?;
-    Ok(decompressed)
-}
-
-fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
-    let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
-    e.write_all(&data)?;
-    Ok(e.finish()?)
 }
 
 pub fn hash_object(file: &Path) -> Result<()> {
@@ -51,44 +28,62 @@ pub fn hash_object(file: &Path) -> Result<()> {
     let sha = sha_encode(&buff);
     let sha_str: String = hex::encode(&sha);
 
-    let compressed = zlib_compress(&buff)?;
-
-    // create object file
-    let base_dir = String::from(OBJECT_BASE_DIR);
-    let target_dir: String = base_dir + "/" + &sha_str[..2];
-
-    fs::create_dir_all(&target_dir)?;
-    fs::write(target_dir + "/" + &sha_str[2..], &compressed)?;
+    write_object_to_sha(&sha_str, &buff)?;
 
     println!("{}", sha_str);
     Ok(())
 }
 
-pub fn cat_file(sha: &String) -> Result<()> {
-    let base_dir = String::from(OBJECT_BASE_DIR);
-    let path = base_dir + "/" + &sha[..2] + "/" + &sha[2..];
+pub fn cat_file(sha: &str) -> Result<()> {
+    let data = read_object_from_sha(sha)?;
 
-    let data: Vec<u8> = fs::read(path)?;
-
-    let decompressed = zlib_decompress(&data)?;
-
-    if decompressed.starts_with("blob".as_bytes()) {
-        let start = decompressed.iter().position(|&b| b == b' ').unwrap() + 1;
-        let end = decompressed.iter().position(|&b| b == 0).unwrap();
-        let len_str = std::str::from_utf8(&decompressed[start..end])?;
+    if data.starts_with("blob".as_bytes()) {
+        let start = data.iter().position(|&b| b == b' ').unwrap() + 1;
+        let end = data.iter().position(|&b| b == 0).unwrap();
+        let len_str = std::str::from_utf8(&data[start..end])?;
         let content_len: usize = len_str.parse()?;
-        if content_len != decompressed.len() - end - 1 {
+        if content_len != data.len() - end - 1 {
             return Err(anyhow!(
                 "Content len {} does not match number of bytes left in the file {}",
                 content_len,
-                decompressed.len() - end - 1
+                data.len() - end - 1
             ));
         }
-        std::io::stdout().write_all(&decompressed[end + 1..])?;
+        std::io::stdout().write_all(&data[end + 1..])?;
     } else {
         return Err(anyhow!("File does not start with blob"));
     }
 
+    Ok(())
+}
+
+pub fn ls_tree(sha: &str, name_only: bool) -> Result<()> {
+    let data = read_object_from_sha(sha)?;
+    if !data.starts_with("tree".as_bytes()) {
+        return Err(anyhow!("object does not start with tree"));
+    }
+    // parse header
+    let space_idx = data
+        .iter()
+        .position(|&ch| {
+            return ch == b' ';
+        })
+        .ok_or(anyhow!("No space found in header"))?;
+    let null_idx = data
+        .iter()
+        .position(|&ch| {
+            return ch == 0;
+        })
+        .ok_or(anyhow!("No null found in header"))?;
+    let size_str = String::from_utf8_lossy(&data[space_idx + 1..null_idx]).to_string();
+    let size = usize::from_str_radix(&size_str, 10)?;
+    if size != data.len() - null_idx - 1 {
+        return Err(anyhow!("Size does not match data size"));
+    }
+    let entries = parse_tree_entries(&data[null_idx + 1..])?;
+    for entry in entries.iter() {
+        println!("{}", &String::from_utf8_lossy(entry.name).to_string());
+    }
     Ok(())
 }
 

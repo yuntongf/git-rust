@@ -19,4 +19,9 @@ pub enum Action {
         #[arg(short = 'p')]
         sha: String,
     },
+    LsTree {
+        #[arg(long = "name-only")]
+        name_only: bool,
+        sha: String,
+    },
 }
