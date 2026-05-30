@@ -1,6 +1,10 @@
 use anyhow::{Result, anyhow};
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
 use sha1::{Digest, Sha1};
 use std::fs;
+use std::io::prelude::*;
 use std::path::Path;
 
 const OBJECT_BASE_DIR: &str = ".git/objects";
@@ -32,12 +36,17 @@ pub fn hash_object(file: &Path) -> Result<()> {
     let sha: [u8; 20] = hasher.finalize().into();
     let sha_str: String = hex::encode(&sha);
 
+    // compress using zlib
+    let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+    e.write_all(&buff)?;
+    let compressed_buff = e.finish()?;
+
     // create object file
     let base_dir = String::from(OBJECT_BASE_DIR);
     let target_dir: String = base_dir + "/" + &sha_str[..2];
 
     fs::create_dir_all(&target_dir)?;
-    fs::write(target_dir + "/" + &sha_str[2..], &buff)?;
+    fs::write(target_dir + "/" + &sha_str[2..], &compressed_buff)?;
 
     println!("{}", sha_str);
     Ok(())
@@ -49,22 +58,24 @@ pub fn cat_file(sha: &String) -> Result<()> {
 
     let data: Vec<u8> = fs::read(path)?;
 
-    if data.starts_with("blob".as_bytes()) {
-        let start = data.iter().position(|&b| b == b' ').unwrap() + 1;
-        let end = data.iter().position(|&b| b == 0).unwrap();
-        let bytes: String = String::from_utf8_lossy(&data[start..end])
-            .try_into()
-            .unwrap();
-        let content_len = u64::from_str_radix(&bytes, 10).unwrap();
-        if content_len as usize != data.len() - end - 1 {
+    // git objects are zlib-compressed (not gzip) — decompress into bytes
+    let mut decoder = ZlibDecoder::new(&data[..]);
+    let mut decompressed: Vec<u8> = Vec::new();
+    decoder.read_to_end(&mut decompressed)?;
+
+    if decompressed.starts_with("blob".as_bytes()) {
+        let start = decompressed.iter().position(|&b| b == b' ').unwrap() + 1;
+        let end = decompressed.iter().position(|&b| b == 0).unwrap();
+        let len_str = std::str::from_utf8(&decompressed[start..end])?;
+        let content_len: usize = len_str.parse()?;
+        if content_len != decompressed.len() - end - 1 {
             return Err(anyhow!(
                 "Content len {} does not match number of bytes left in the file {}",
                 content_len,
-                data.len() - end - 1
+                decompressed.len() - end - 1
             ));
         }
-        use std::io::Write;
-        std::io::stdout().write_all(&data[end + 1..])?;
+        std::io::stdout().write_all(&decompressed[end + 1..])?;
     } else {
         return Err(anyhow!("File does not start with blob"));
     }
