@@ -18,6 +18,25 @@ pub fn init() -> Result<()> {
     Ok(())
 }
 
+fn sha_encode(data: &[u8]) -> [u8; 20] {
+    let mut hasher = Sha1::new();
+    hasher.update(&data);
+    hasher.finalize().into()
+}
+
+fn zlib_decompress(data: &[u8]) -> Result<Vec<u8>> {
+    let mut decoder = ZlibDecoder::new(data);
+    let mut decompressed: Vec<u8> = Vec::new();
+    decoder.read_to_end(&mut decompressed)?;
+    Ok(decompressed)
+}
+
+fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
+    let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+    e.write_all(&data)?;
+    Ok(e.finish()?)
+}
+
 pub fn hash_object(file: &Path) -> Result<()> {
     let content: Vec<u8> = fs::read(file)?;
 
@@ -29,24 +48,17 @@ pub fn hash_object(file: &Path) -> Result<()> {
     buff.push(0);
     buff.extend(&content);
 
-    // sha
-    let sha_buff = Vec::new();
-    let mut hasher = Sha1::new();
-    hasher.update(&sha_buff);
-    let sha: [u8; 20] = hasher.finalize().into();
+    let sha = sha_encode(&buff);
     let sha_str: String = hex::encode(&sha);
 
-    // compress using zlib
-    let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
-    e.write_all(&buff)?;
-    let compressed_buff = e.finish()?;
+    let compressed = zlib_compress(&buff)?;
 
     // create object file
     let base_dir = String::from(OBJECT_BASE_DIR);
     let target_dir: String = base_dir + "/" + &sha_str[..2];
 
     fs::create_dir_all(&target_dir)?;
-    fs::write(target_dir + "/" + &sha_str[2..], &compressed_buff)?;
+    fs::write(target_dir + "/" + &sha_str[2..], &compressed)?;
 
     println!("{}", sha_str);
     Ok(())
@@ -58,10 +70,7 @@ pub fn cat_file(sha: &String) -> Result<()> {
 
     let data: Vec<u8> = fs::read(path)?;
 
-    // git objects are zlib-compressed (not gzip) — decompress into bytes
-    let mut decoder = ZlibDecoder::new(&data[..]);
-    let mut decompressed: Vec<u8> = Vec::new();
-    decoder.read_to_end(&mut decompressed)?;
+    let decompressed = zlib_decompress(&data)?;
 
     if decompressed.starts_with("blob".as_bytes()) {
         let start = decompressed.iter().position(|&b| b == b' ').unwrap() + 1;
