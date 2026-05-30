@@ -1,0 +1,22 @@
+use clap::{Parser, Subcommand};
+
+use std::path::PathBuf;
+
+#[derive(Parser)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Action,
+}
+
+#[derive(Subcommand)]
+pub enum Action {
+    Init {},
+    HashObject {
+        #[arg(short = 'w')]
+        out: PathBuf,
+    },
+    CatFile {
+        #[arg(short = 'p')]
+        sha: String,
+    },
+}
