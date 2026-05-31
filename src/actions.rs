@@ -1,13 +1,13 @@
-use crate::object::*;
+use crate::glob;
+use crate::object::{self, *};
 use anyhow::{Result, anyhow};
 use std::fs;
 use std::io::prelude::*;
-use std::path::Path;
-use std::ptr::null;
+use std::path::{Path, PathBuf};
 
 pub fn init() -> Result<()> {
     fs::create_dir(".git").unwrap();
-    fs::create_dir(".git/objects").unwrap();
+    fs::create_dir(object::OBJECT_BASE_DIR).unwrap();
     fs::create_dir(".git/refs").unwrap();
     fs::write(".git/HEAD", "ref: refs/heads/main\n").unwrap();
     println!("Initialized git directory");
@@ -17,13 +17,7 @@ pub fn init() -> Result<()> {
 pub fn hash_object(file: &Path) -> Result<()> {
     let content: Vec<u8> = fs::read(file)?;
 
-    let mut buff: Vec<u8> = Vec::with_capacity(content.len());
-    // hash blob object
-    buff.extend_from_slice("blob".as_bytes());
-    buff.push(b' ');
-    buff.extend_from_slice(content.len().to_string().as_bytes());
-    buff.push(0);
-    buff.extend(&content);
+    let buff = object::build_blob(&content)?;
 
     let sha = sha_encode(&buff);
     let sha_str: String = hex::encode(&sha);
@@ -93,4 +87,41 @@ fn print_hex_byte_array(bytes: &[u8]) {
         print!("{:02x}", byte);
     }
     println!("");
+}
+
+pub fn write_tree() -> Result<()> {
+    let cwd = std::env::current_dir()?;
+    let (sha, _) = object::write_tree(&cwd)?;
+    println!("{}", hex::encode(&sha));
+    Ok(())
+}
+
+pub fn add(files: Vec<String>) -> Result<()> {
+    let mut all_paths: Vec<PathBuf> = vec![];
+    if files
+        .get(0)
+        .ok_or(anyhow!("Need to have at least one argument to git add"))?
+        == "."
+    {
+        let cwd = std::env::current_dir()?;
+        let glob_res = glob::glob(&cwd)?;
+        all_paths.extend_from_slice(&glob_res);
+    } else {
+        for path in files {
+            let path = PathBuf::from(path);
+            let glob_res = glob::glob(&path)?;
+            all_paths.extend_from_slice(&glob_res);
+        }
+    }
+    for path in all_paths {
+        let content: Vec<u8> = fs::read(&path)?;
+
+        let buff = object::build_blob(&content)?;
+
+        let sha = sha_encode(&buff);
+        let sha_str: String = hex::encode(&sha);
+
+        write_object_to_sha(&sha_str, &buff)?;
+    }
+    Ok(())
 }

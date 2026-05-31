@@ -19,9 +19,14 @@ pub enum Action {
         #[arg(short = 'p')]
         sha: String,
     },
+    Add {
+        #[arg(long, num_args=1..)]
+        files: Vec<String>,
+    },
     LsTree {
         #[arg(long = "name-only")]
         name_only: bool,
         sha: String,
     },
+    WriteTree {},
 }

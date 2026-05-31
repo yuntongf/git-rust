@@ -1,13 +1,19 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Ok, Result, anyhow};
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use sha1::{Digest, Sha1};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::prelude::*;
-use std::ptr::null;
+use std::path::Path;
 
-const OBJECT_BASE_DIR: &str = ".git/objects";
+pub const OBJECT_BASE_DIR: &str = ".git/objects";
+
+pub enum EntryType {
+    Blob,
+    Tree,
+}
 
 pub fn sha_encode(data: &[u8]) -> [u8; 20] {
     let mut hasher = Sha1::new();
@@ -51,9 +57,20 @@ pub fn write_object_to_sha(sha_str: &str, data: &[u8]) -> Result<()> {
 
 #[derive(Debug)]
 pub struct TreeEntry<'a> {
-    pub mode: &'a [u8],
+    mode: &'a [u8],
     pub name: &'a [u8],
-    pub sha: [u8; 20],
+    sha: [u8; 20],
+}
+
+pub fn build_blob(data: &[u8]) -> Result<Vec<u8>> {
+    let mut buff: Vec<u8> = Vec::with_capacity(data.len());
+    // hash blob object
+    buff.extend_from_slice("blob".as_bytes());
+    buff.push(b' ');
+    buff.extend_from_slice(data.len().to_string().as_bytes());
+    buff.push(0);
+    buff.extend(data);
+    Ok(buff)
 }
 
 pub fn parse_tree_entries<'a>(bytes: &'a [u8]) -> Result<Vec<TreeEntry<'a>>> {
@@ -88,4 +105,64 @@ pub fn parse_tree_entries<'a>(bytes: &'a [u8]) -> Result<Vec<TreeEntry<'a>>> {
         data = &data[sha_end..];
     }
     Ok(entries)
+}
+
+fn build_tree_buff(entries: BTreeMap<String, (String, [u8; 20])>) -> Result<Vec<u8>> {
+    let mut body: Vec<u8> = vec![];
+    for (name, (mode, sha)) in entries.iter() {
+        body.extend_from_slice(mode.as_bytes());
+        body.push(b' ');
+        body.extend_from_slice(name.as_bytes());
+        body.push(0);
+        body.extend_from_slice(sha);
+    }
+    let mut buff = Vec::from("tree ".to_string().as_bytes());
+    let size_str = body.len().to_string();
+    buff.extend_from_slice(size_str.as_bytes());
+    buff.push(0);
+    buff.extend(body);
+
+    Ok(buff)
+}
+
+pub fn write_tree(path: &Path) -> Result<([u8; 20], EntryType)> {
+    // base case: object
+    if path.is_file() {
+        let data: Vec<u8> = fs::read(path)?;
+
+        let buff = build_blob(&data)?;
+
+        let sha = sha_encode(&buff);
+        let sha_str: String = hex::encode(&sha);
+
+        write_object_to_sha(&sha_str, &buff)?;
+
+        return Ok((sha, EntryType::Blob));
+    }
+    let mut entries = BTreeMap::new();
+    for sub_path in fs::read_dir(path)? {
+        let sub_path = sub_path?.path();
+        let name: &str = sub_path
+            .file_name()
+            .ok_or(anyhow!("cannot get filename from subpath"))?
+            .to_str()
+            .ok_or(anyhow!("Cannot convert filename to string"))?;
+        if name.starts_with(".git") {
+            continue;
+        }
+
+        let (sha, entry_type) = write_tree(&sub_path)?;
+        let entry = match entry_type {
+            EntryType::Blob => (String::from("100644"), sha),
+            EntryType::Tree => (String::from("40000"), sha),
+        };
+        entries.insert(String::from(name), entry);
+    }
+    let buff = build_tree_buff(entries)?;
+    let sha = sha_encode(&buff);
+    let sha_str = hex::encode(sha);
+
+    write_object_to_sha(&sha_str, &buff)?;
+
+    Ok((sha, EntryType::Tree))
 }
