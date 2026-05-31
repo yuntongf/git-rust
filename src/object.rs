@@ -166,3 +166,22 @@ pub fn write_tree(path: &Path) -> Result<([u8; 20], EntryType)> {
 
     Ok((sha, EntryType::Tree))
 }
+
+pub fn build_commit_buff(tree_sha: &str, parent_sha: &str, message: &str) -> Result<Vec<u8>> {
+    let mut body = String::new();
+    body = body + "tree " + tree_sha + "\n";
+    body = body + "parent " + parent_sha + "\n";
+    body = body + "author John Doe <john@example.com> 1234567890 +0000\n";
+    body = body + "committer John Doe <john@example.com> 1234567890 +0000\n";
+    body += "\n";
+    body = body + message + "\n";
+
+    let mut buff = vec![];
+    buff.extend_from_slice("commit ".as_bytes());
+    let len_str = body.len().to_string();
+    buff.extend_from_slice(len_str.as_bytes());
+    buff.push(0);
+    buff.extend_from_slice(body.as_bytes());
+
+    Ok(buff)
+}

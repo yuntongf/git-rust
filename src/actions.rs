@@ -125,3 +125,11 @@ pub fn add(files: Vec<String>) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn commit_tree(tree_sha: &str, parent_sha: &str, message: &str) -> Result<()> {
+    let buff = object::build_commit_buff(tree_sha, parent_sha, message)?;
+    let sha = sha_encode(&buff);
+    let sha_str = hex::encode(&sha);
+    println!("{}", &sha_str);
+    write_object_to_sha(&sha_str, &buff)
+}

@@ -29,4 +29,13 @@ pub enum Action {
         sha: String,
     },
     WriteTree {},
+    CommitTree {
+        tree_sha: String,
+
+        #[arg(short = 'p')]
+        parent_sha: String,
+
+        #[arg(short = 'm')]
+        message: String,
+    },
 }

@@ -16,5 +16,10 @@ fn main() -> Result<()> {
         Action::LsTree { name_only, sha } => actions::ls_tree(&sha, name_only),
         Action::WriteTree {} => actions::write_tree(),
         Action::Add { files } => actions::add(files),
+        Action::CommitTree {
+            tree_sha,
+            parent_sha,
+            message,
+        } => actions::commit_tree(&tree_sha, &parent_sha, &message),
     }
 }
