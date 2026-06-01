@@ -1,49 +1,33 @@
+use crate::blob::{build_blob, parse_content_from_blob};
+use crate::commit::{build_commit_buff, root_tree_of_commit};
 use crate::glob;
-use crate::object::{self, *};
+use crate::pack;
+use crate::tree;
+use crate::utils::{
+    compress_and_write_object_to_sha, read_and_decompress_object_from_sha, sha_encode,
+};
 use anyhow::{Result, anyhow};
 use std::fs;
 use std::io::prelude::*;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+pub const OBJECT_BASE_DIR: &str = ".git/objects";
 
 pub fn init() -> Result<()> {
     fs::create_dir(".git").unwrap();
-    fs::create_dir(object::OBJECT_BASE_DIR).unwrap();
+    fs::create_dir(OBJECT_BASE_DIR).unwrap();
     fs::create_dir(".git/refs").unwrap();
     fs::write(".git/HEAD", "ref: refs/heads/main\n").unwrap();
     println!("Initialized git directory");
     Ok(())
 }
 
-pub fn hash_object(file: &Path) -> Result<()> {
-    let content: Vec<u8> = fs::read(file)?;
-
-    let buff = object::build_blob(&content)?;
-
-    let sha = sha_encode(&buff);
-    let sha_str: String = hex::encode(&sha);
-
-    write_object_to_sha(&sha_str, &buff)?;
-
-    println!("{}", sha_str);
-    Ok(())
-}
-
 pub fn cat_file(sha: &str) -> Result<()> {
-    let data = read_object_from_sha(sha)?;
+    let data = read_and_decompress_object_from_sha(sha)?;
 
     if data.starts_with("blob".as_bytes()) {
-        let start = data.iter().position(|&b| b == b' ').unwrap() + 1;
-        let end = data.iter().position(|&b| b == 0).unwrap();
-        let len_str = std::str::from_utf8(&data[start..end])?;
-        let content_len: usize = len_str.parse()?;
-        if content_len != data.len() - end - 1 {
-            return Err(anyhow!(
-                "Content len {} does not match number of bytes left in the file {}",
-                content_len,
-                data.len() - end - 1
-            ));
-        }
-        std::io::stdout().write_all(&data[end + 1..])?;
+        let content = parse_content_from_blob(&data)?;
+        std::io::stdout().write_all(content)?;
     } else {
         return Err(anyhow!("File does not start with blob"));
     }
@@ -52,47 +36,22 @@ pub fn cat_file(sha: &str) -> Result<()> {
 }
 
 pub fn ls_tree(sha: &str, name_only: bool) -> Result<()> {
-    let data = read_object_from_sha(sha)?;
+    let data = read_and_decompress_object_from_sha(sha)?;
     if !data.starts_with("tree".as_bytes()) {
         return Err(anyhow!("object does not start with tree"));
     }
-    // parse header
-    let space_idx = data
-        .iter()
-        .position(|&ch| {
-            return ch == b' ';
-        })
-        .ok_or(anyhow!("No space found in header"))?;
-    let null_idx = data
-        .iter()
-        .position(|&ch| {
-            return ch == 0;
-        })
-        .ok_or(anyhow!("No null found in header"))?;
-    let size_str = String::from_utf8_lossy(&data[space_idx + 1..null_idx]).to_string();
-    let size = usize::from_str_radix(&size_str, 10)?;
-    if size != data.len() - null_idx - 1 {
-        return Err(anyhow!("Size does not match data size"));
-    }
-    let entries = parse_tree_entries(&data[null_idx + 1..])?;
+    let entries = tree::parse_entries_from_tree(&data)?;
     for entry in entries.iter() {
         println!("{}", &String::from_utf8_lossy(entry.name).to_string());
     }
     Ok(())
 }
 
-#[allow(dead_code)]
-fn print_hex_byte_array(bytes: &[u8]) {
-    for byte in bytes.iter() {
-        print!("{:02x}", byte);
-    }
-    println!("");
-}
-
 pub fn write_tree() -> Result<()> {
     let cwd = std::env::current_dir()?;
-    let (sha, _) = object::write_tree(&cwd)?;
-    println!("{}", hex::encode(&sha));
+    let (sha, _) = tree::write_tree(&cwd)?;
+    let sha_str = hex::encode(&sha);
+    println!("{}", &sha_str);
     Ok(())
 }
 
@@ -116,20 +75,50 @@ pub fn add(files: Vec<String>) -> Result<()> {
     for path in all_paths {
         let content: Vec<u8> = fs::read(&path)?;
 
-        let buff = object::build_blob(&content)?;
+        let buff = build_blob(&content)?;
 
         let sha = sha_encode(&buff);
         let sha_str: String = hex::encode(&sha);
 
-        write_object_to_sha(&sha_str, &buff)?;
+        compress_and_write_object_to_sha(&sha_str, &buff)?;
     }
     Ok(())
 }
 
 pub fn commit_tree(tree_sha: &str, parent_sha: &str, message: &str) -> Result<()> {
-    let buff = object::build_commit_buff(tree_sha, parent_sha, message)?;
+    let buff = build_commit_buff(tree_sha, parent_sha, message)?;
     let sha = sha_encode(&buff);
     let sha_str = hex::encode(&sha);
     println!("{}", &sha_str);
-    write_object_to_sha(&sha_str, &buff)
+    compress_and_write_object_to_sha(&sha_str, &buff)
+}
+
+pub fn clone(git_url: &str, dir: &str) -> Result<()> {
+    let mut url = String::from(git_url);
+    if url.ends_with('/') {
+        url.pop();
+    }
+
+    let shas = pack::discover_refs(&url)?;
+    // The first advertised ref is HEAD — keep its commit SHA before `shas` is consumed.
+    let head_sha = shas.get(0).ok_or(anyhow!("no refs discovered"))?.clone();
+    let pack_raw = pack::negotiate_pack_file(&url, shas)?;
+    let pack_objs = pack::parse_pack_raw(&pack_raw)?;
+
+    if !std::fs::exists(String::from(dir))? {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::env::set_current_dir(dir)?;
+    init()?;
+    for (sha_str, (_, raw)) in pack_objs.iter() {
+        compress_and_write_object_to_sha(sha_str, raw)?;
+    }
+    // The root tree to check out comes from the fetched commit, not from
+    // write_tree() (which would hash the still-empty working directory).
+    let tree_sha_str = root_tree_of_commit(&head_sha, &pack_objs)?;
+
+    let mut path = PathBuf::from(".");
+    tree::clone_blob_contents(&tree_sha_str, &pack_objs, &mut path)?;
+
+    Ok(())
 }

@@ -13,3 +13,4 @@ thiserror = "1.0.38"                             # error handling
 hex = "0.4.3"
 sha1 = "0.10.1"
 clap = { version = "4.0.32", features = ["derive"]}
+reqwest = { version = "0.13.4", features = ["blocking"] }

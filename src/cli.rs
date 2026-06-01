@@ -38,4 +38,8 @@ pub enum Action {
         #[arg(short = 'm')]
         message: String,
     },
+    Clone {
+        git_url: String,
+        dir: String,
+    },
 }
